@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Builds the Linux kernel, with the settings its makers ship.
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+case $1 in
+  setup) need build-essential bc bison flex libelf-dev libssl-dev cpio kmod perl python3 ;;
+  get) fetch https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.12.1.tar.xz J ;;
+  build) make -s defconfig && make -s -j"$CORES" ;;
+esac

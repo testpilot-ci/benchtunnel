@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Writes a gigabyte to the disk, 4 kilobytes at a time, all over it.
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+case $1 in
+  setup) need fio ;;
+  get) ;;
+  build) fio --name=disk --filename=file --size=1G --bs=4k --rw=randwrite --ioengine=libaio --iodepth=32 --direct=1 --end_fsync=1 ;;
+esac

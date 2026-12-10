@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Builds Go with Go.
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+case $1 in
+  setup) need build-essential ;;
+  get) mkdir go boot && (cd go && fetch https://go.dev/dl/go1.23.4.src.tar.gz z) && (cd boot && fetch https://go.dev/dl/go1.23.4.linux-amd64.tar.gz z) ;;
+  build) cd go/src && GOROOT= GOROOT_BOOTSTRAP=$PWD/../../boot GOCACHE=$PWD/../../cache GOMAXPROCS=$CORES ./make.bash ;;
+esac

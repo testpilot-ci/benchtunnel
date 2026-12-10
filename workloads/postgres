@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Builds PostgreSQL and runs its tests.
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+case $1 in
+  setup) need build-essential bison flex libreadline-dev zlib1g-dev libicu-dev pkg-config perl bzip2 ;;
+  get) fetch https://ftp.postgresql.org/pub/source/v17.2/postgresql-17.2.tar.bz2 j ;;
+  build) ./configure -q && make -s -j"$CORES" && make -s check ;;
+esac

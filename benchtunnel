@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Times real builds, and records how hard the machine worked each second.
+
+    ./benchtunnel run linux --where github --price 0.012
+    ./benchtunnel run linux --cores 1,2,4,8 --runs 3
+    ./benchtunnel table results.jsonl
+    ./benchtunnel csv results.jsonl > samples.csv
+
+A workload is any program in workloads. It is run with the words setup, get
+and build, in a new folder, and CORES says how many cores it may use. Only
+build is timed. Results go to results.jsonl, one run to a line.
+"""
+import argparse
+import csv
+import json
+import math
+import os
+import platform
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+here = Path(__file__).resolve().parent
+
+
+def cores():
+    """This machine's cores, with the two halves of a physical one together."""
+    def place(c):
+        top = Path(f"/sys/devices/system/cpu/cpu{c}/topology")
+        try:
+            return int((top / "physical_package_id").read_text()), int((top / "core_id").read_text()), c
+        except OSError:
+            return 0, c, c
+    return sorted(os.sched_getaffinity(0), key=place)
+
+
+def model():
+    for line in Path("/proc/cpuinfo").read_text().splitlines():
+        if line.startswith(("model name", "CPU part")):
+            return line.split(":")[1].strip()
+    return platform.machine()
+
+
+def ticks(mine):
+    """Busy, waiting and stolen time of these cores so far, and all of it."""
+    busy = wait = stolen = total = 0
+    for line in Path("/proc/stat").read_text().splitlines():
+        name, *n = line.split()
+        if name[:3] == "cpu" and name[3:].isdigit() and int(name[3:]) in mine:
+            n = [int(x) for x in n[:8]]
+            total += sum(n)
+            wait += n[4]
+            stolen += n[7]
+            busy += sum(n) - n[3] - n[4] - n[7]
+    return busy, wait, stolen, total
+
+
+def memory():
+    m = dict(line.split(":") for line in Path("/proc/meminfo").read_text().splitlines())
+    return (int(m["MemTotal"].split()[0]) - int(m["MemAvailable"].split()[0])) / 1e6
+
+
+def disk():
+    """Megabytes read and written so far, and seconds something waited on it."""
+    read = written = waited = 0
+    for line in Path("/proc/diskstats").read_text().splitlines():
+        n = line.split()
+        if Path("/sys/block", n[2]).exists() and not n[2].startswith(("loop", "ram", "dm-", "zram")):
+            read += int(n[5]) / 1953.125
+            written += int(n[9]) / 1953.125
+    try:
+        waited = int(Path("/proc/pressure/io").read_text().split("total=")[1].split()[0]) / 1e6
+    except OSError:
+        pass
+    return read, written, waited
+
+
+def watch(mine, start, done, samples):
+    """Adds a sample each second, of seconds, busy, waiting, stolen, GB
+    of memory, MB read, MB written, and how much of it was spent on the disk."""
+    last, was = ticks(mine), disk()
+    while not done.wait(1):
+        now, at = ticks(mine), disk()
+        busy, wait, stolen, total = (b - a for a, b in zip(last, now))
+        if total:
+            samples.append([round(time.monotonic() - start, 1), *(round(x / total, 3) for x in (busy, wait, stolen)), round(memory(), 2), *(round(b - a, 2) for a, b in zip(was, at))])
+        last, was = now, at
+
+
+def run(a):
+    program = here / "workloads" / a.workload
+    if not program.is_file():
+        sys.exit(f"there is no {program}")
+    have = cores()
+    counts = [int(c) for c in a.cores.split(",")] if a.cores else [len(have)]
+    if max(counts) > len(have):
+        sys.exit(f"this machine has {len(have)} cores")
+    subprocess.run([program, "setup"], check=True, stdout=sys.stderr)
+    # Each round goes through every count, so that a slow spell of the
+    # machine does not land on one of them.
+    for n in range(1, a.runs + 1):
+        for count in counts:
+            mine = have[:count]
+            folder = tempfile.mkdtemp(prefix="bench-")
+            env = os.environ | {"CORES": str(count)}
+            try:
+                subprocess.run([program, "get"], cwd=folder, env=env, check=True, stdout=sys.stderr)
+                os.sync()
+                samples, done = [], threading.Event()
+                began, start = datetime.now(timezone.utc), time.monotonic()
+                watcher = threading.Thread(target=watch, args=(set(mine), start, done, samples), daemon=True)
+                watcher.start()
+                # taskset is not needed, as a child keeps the cores it is given.
+                code = subprocess.run([program, "build"], cwd=folder, env=env, stdout=subprocess.DEVNULL,
+                                      preexec_fn=lambda: os.sched_setaffinity(0, mine)).returncode
+                seconds = time.monotonic() - start
+                done.set()
+                watcher.join()
+            finally:
+                shutil.rmtree(folder, ignore_errors=True)
+            row = {"workload": a.workload, "where": a.where, "cpu": model(), "cpus": len(have), "cores": count, "run": a.first + n - 1,
+                   "price": a.price, "start": began.isoformat(timespec="seconds"), "seconds": round(seconds, 2), "ok": code == 0, "samples": samples}
+            with open(a.out, "a") as f:
+                f.write(json.dumps(row) + "\n")
+            print(f'{a.workload} on {a.where}, {count} cores, run {row["run"]}, {seconds:.1f} seconds{"" if code == 0 else ", failed"}', flush=True)
+            if code:
+                sys.exit(1)
+
+
+def read(files):
+    return [r for f in files for r in map(json.loads, open(f)) if r["ok"]]
+
+
+# Student's t for 95 percent, by degrees of freedom.
+t95 = {1: 12.71, 2: 4.30, 3: 3.18, 4: 2.78, 5: 2.57, 6: 2.45, 7: 2.36, 8: 2.31, 9: 2.26}
+
+
+def table(a):
+    groups = {}
+    for r in read(a.files):
+        groups.setdefault((r["workload"], r["where"], r["cores"]), []).append(r["seconds"])
+    print("workload,where,cores,runs,mean,median,ci95,min,max")
+    for key, s in sorted(groups.items()):
+        ci = t95.get(len(s) - 1, 1.96) * statistics.stdev(s) / math.sqrt(len(s)) if len(s) > 1 else 0
+        print(*key, len(s), *(f"{x:.2f}" for x in (statistics.mean(s), statistics.median(s), ci, min(s), max(s))), sep=",")
+
+
+def export(a):
+    """One sample to a line, with its time, which TimescaleDB can load."""
+    out = csv.writer(sys.stdout)
+    out.writerow(["time", "workload", "where", "cores", "run", "second", "busy", "waiting", "stolen", "memory_gb", "read_mb", "written_mb", "disk_wait"])
+    for r in read(a.files):
+        start = datetime.fromisoformat(r["start"]).timestamp()
+        for s in r["samples"]:
+            when = datetime.fromtimestamp(start + s[0], timezone.utc).isoformat(timespec="milliseconds")
+            out.writerow([when, r["workload"], r["where"], r["cores"], r["run"], *s])
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(required=True)
+    c = sub.add_parser("run", help="time a workload")
+    c.add_argument("workload")
+    c.add_argument("--where", default=platform.node(), help="a name for the machine")
+    c.add_argument("--cores", help="how many to use, such as 1,2,4")
+    c.add_argument("--runs", type=int, default=1)
+    c.add_argument("--first", type=int, default=1, help="the number of the first run")
+    c.add_argument("--price", type=float, help="dollars a minute")
+    c.add_argument("--out", default="results.jsonl")
+    c.set_defaults(do=run)
+    for name, do, text in (("table", table, "sum up the results"), ("csv", export, "list every sample")):
+        c = sub.add_parser(name, help=text)
+        c.add_argument("files", nargs="+")
+        c.set_defaults(do=do)
+    a = p.parse_args()
+    a.do(a)
+
+
+main()
