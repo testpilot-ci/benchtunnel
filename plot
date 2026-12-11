@@ -10,8 +10,9 @@
 
     --group "Amazon=github:6975P:4"
 
-bars shows the middle run, chips the middle run on each chip, runs every run, cores how the time falls with more cores, and time what
-the machine did each second. race adds that up until the work is done. A group is a name, then the where, a part of the
+bars shows the middle run, chips the middle run on each chip, runs a dot for every run, cores how the time falls with more cores, and time
+what the machine did each second. race adds that up until the work is done,
+speed gives what it did in a second, and busy how hard it worked. A group is a name, then the where, a part of the
 cpu and the cores that runs must have. The last two are optional, and the last
 group that fits a run takes it. Without groups there is one for each where.
 """
@@ -20,7 +21,7 @@ import json
 import statistics
 from html import escape as esc
 
-COLORS = ["#0fbf3e", "#b04fb0", "#df7d52", "#f1e7d4"]
+COLORS = ["#0fbf3e", "#8cf2a6", "#df7d52", "#f1e7d4"]
 SAMPLE = ["second", "busy", "waiting", "stolen", "memory_gb", "read_mb", "written_mb", "disk_wait"]
 UNIT = {"busy": "% busy", "waiting": "% waiting", "stolen": "% stolen", "memory_gb": "GB of memory", "read_mb": "MB read a second", "written_mb": "MB written a second"}
 W = 640
@@ -81,12 +82,16 @@ def spread(labels, gap=17):
     return labels
 
 
-def bar(y, name, color, seconds, top):
+def head(a):
+    return text(0, 22, a.title, 18, "#f5f5f5", more='font-weight="600"') if a.title else ""
+
+
+def bar(y, name, color, seconds, top, say=None):
     left, right = 180 if len(name) > 10 else 92, 84
     box = lambda wide, fill: f'<rect x="{left}" y="{y}" width="{wide:.1f}" height="30" rx="6" fill="{fill}"/>'
     wide = (W - left - right) * seconds / top
     return (text(0, y + 20, name, 15) + box(W - left - right, "#111") + box(wide, FILLS.get(color, color)) + box(wide, "url(#glass)")
-            + text(W - right + 14, y + 20, took(seconds), 16, "#fff", more='font-weight="600"'))
+            + text(W - right + 14, y + 20, say or took(seconds), 16, "#fff", more='font-weight="600"'))
 
 
 def bars(groups, a):
@@ -126,7 +131,7 @@ def chips(groups, a):
 
 
 def race(groups, a):
-    left, right, up, h, col = 8, 150, 100, 360, SAMPLE.index(a.of)
+    left, right, up, h, col = 8, 150, 100 + 40 * bool(a.title), 360 + 40 * bool(a.title), SAMPLE.index(a.of)
     have = []
     for name, color, rs in groups:
         rs = sorted((r for r in rs if r["workload"] == a.workload and r["samples"]), key=lambda r: r["seconds"])
@@ -135,9 +140,9 @@ def race(groups, a):
     long = max(r["seconds"] for _, _, r in have)
     sx, sy = lambda t: left + (W - left - right) * t / long, lambda v: up + (h - up) * (1 - v)
     out = line(left, sy(1), W - right, sy(1), "#777", 'stroke-dasharray="2 6"') + line(left, sy(0), W - right, sy(0))
-    out += text(W - right + 16, sy(1) + 5, "Finish", 14)
+    out += text(W - right + 16, sy(1) + 5, "Finish", 14) + text(W - right + 16, sy(0) + 5, "Start", 14) + head(a)
     for v in steps(long):
-        out += text(sx(v), h + 24, f"{num(v)} s", 13, at="middle" if v else "start")
+        out += text(sx(v), h + 24, f"{num(v)} seconds", 13, at="middle" if v else "start")
     ends = []
     for name, color, r in have:
         all_, sofar, d = sum(x[col] for x in r["samples"]), 0, [(0, 0)]
@@ -157,36 +162,66 @@ def race(groups, a):
 
 
 def runs(groups, a):
-    """A row for each workload. One is the middle time of the first wheres."""
-    order = []
-    for _, _, rs in groups:
-        order += [r["workload"] for r in rs if r["workload"] not in order]
-    if a.order:
-        order = a.order.split(",")
-    base, per = groups[0][2][0]["where"], {}
-    for w in order:
-        per[w] = statistics.median(r["seconds"] for _, _, rs in groups for r in rs if r["workload"] == w and r["where"] == base)
-    left, right, lane = 112, 20, 18
-    top = max(r["seconds"] / per[r["workload"]] for _, _, rs in groups for r in rs if r["workload"] in per) * 1.04
-    sx = lambda v: left + (W - left - right) * v / top
-    up = 54 if len(groups) > 3 else 30
-    y, body, rows = up + 20, key(groups), ""
-    for w in order:
-        rows += text(0, y + lane * len(groups) / 2 + 4, w, 15, "#f5f5f5")
-        rows += text(0, y + lane * len(groups) / 2 + 22, took(per[w]), 13)
-        for name, color, rs in groups:
-            mine = sorted(r["seconds"] for r in rs if r["workload"] == w)
-            if mine:
-                mid = statistics.median(mine)
-                rows += line(sx(mine[0] / per[w]), y, sx(mine[-1] / per[w]), y, color, 'stroke-opacity=".4" stroke-width="2"')
-                rows += "".join(dot(sx(s / per[w]), y, color, f"{name}, {w}, {took(s)}") for s in mine)
-                rows += line(sx(mid / per[w]), y - 8, sx(mid / per[w]), y + 8, "#fff", 'stroke-width="2"')
-            y += lane
-        y += 26
-    grid = ""
-    for v in steps(top, 6):
-        grid += line(sx(v), up, sx(v), y - 20, "#777" if v == 1 else "#262626") + text(sx(v), y, f"{v:g}", 13, at="middle")
-    return svg(y + 28, "Every run, next to the middle run", body + grid + rows + text(left, y + 22, f"Time, where 1 is {a.base or base}’s middle run. Less is better.", 13))
+    """A dot for every run. Further left is faster."""
+    names = dict(n.split("=", 1) for n in a.name)
+    out, y, left, right = head(a), 22 + 40 * bool(a.title), 92, 138
+    for w in a.order.split(",") if a.order else list(dict.fromkeys(r["workload"] for _, _, rs in groups for r in rs)):
+        have = [(n, c, sorted(r["seconds"] for r in rs if r["workload"] == w)) for n, c, rs in groups]
+        sx = lambda s: left + 12 + (W - left - right - 24) * s / max(t[-1] for _, _, t in have if t)
+        out += text(0, y, names.get(w, w), 18, "#f5f5f5", more='font-weight="600"')
+        y += 16
+        for n, c, t in have:
+            out += text(0, y + 20, n, 15) + f'<rect x="{left}" y="{y}" width="{W - left - right}" height="30" rx="6" fill="#111"/>'
+            out += "".join(dot(sx(s), y + 15, c, f"{n}, {took(s)}", 7) for s in t)
+            lo, hi, mid = t[0], t[-1], took(statistics.median(t))
+            say = mid if hi - lo < lo * .03 else f"{lo / 60:.1f} to {hi / 60:.1f} min" if hi >= 120 else f"{lo:.0f} to {hi:.0f} s"
+            out += text(W - right + 14, y + 20, say, 16, "#fff", more='font-weight="600"')
+            y += 40
+        y += 34
+    return svg(y - 8, "Every run", out + text(left, y - 18, "← Faster", 14) + text(W - right, y - 18, "Slower →", 14, at="end"))
+
+
+def speed(groups, a):
+    """How much the middle run wrote each second, or read."""
+    out, y, have = GLASS + head(a), 4 + 44 * bool(a.title), []
+    for n, c, rs in groups:
+        rs = sorted((r for r in rs if r["workload"] == a.workload and r["samples"]), key=lambda r: r["seconds"])
+        r = rs[(len(rs) - 1) // 2]
+        have.append((sum(s[SAMPLE.index(a.of)] for s in r["samples"]) / r["seconds"], n, c))
+    for v, n, c in have:
+        out += bar(y, n.ljust(11), c, v, max(have)[0], f"{v:.0f} MB")
+        y += 40
+    return svg(y - 6, UNIT[a.of], out)
+
+
+def busy(groups, a):
+    """How hard the middle run worked, from start to finish. Bright is working and dark is waiting."""
+    out, y, left, right, have = head(a), 4 + 44 * bool(a.title), 92, 84, []
+    for n, c, rs in groups:
+        rs = sorted((r for r in rs if r["workload"] == a.workload and r["samples"]), key=lambda r: r["seconds"])
+        have.append((n, c, rs[(len(rs) - 1) // 2]))
+    long = max(r["seconds"] for _, _, r in have)
+    sx = lambda t: left + (W - left - right) * t / long
+    for i, (n, c, r) in enumerate(have):
+        out += text(0, y + 27, n, 15) + f'<clipPath id="strip{i}"><rect x="{left}" y="{y}" width="{sx(r["seconds"]) - left:.1f}" height="44" rx="6"/></clipPath><g clip-path="url(#strip{i})">'
+        step = long / 100
+        hard = []
+        for k in range(int(r["seconds"] / step) + 1):
+            near = [s[1] for s in r["samples"] if k * step <= s[0] < (k + 1) * step] or [r["samples"][-1][1]]
+            hard.append(max(.2, round(sum(near) / len(near), 1)))
+        # Neighbors that are alike are drawn as one, so that there are no seams.
+        was = 0
+        for k in range(1, len(hard) + 1):
+            if k == len(hard) or hard[k] != hard[was]:
+                out += f'<rect x="{sx(was * step):.1f}" y="{y}" width="{sx((k - was) * step) - left:.1f}" height="44" fill="{c}" fill-opacity="{hard[was]}"/>'
+                was = k
+        out += "</g>" + text(sx(r["seconds"]) + 14, y + 28, took(r["seconds"]), 16, "#fff", more='font-weight="600"')
+        y += 54
+    for m in steps(long / 60):
+        out += text(sx(m * 60), y + 12, f"{m} min" if m else "Start", 13, at="middle" if m else "start")
+    for x, o, say in ((left, 1, "Working hard"), (left + 136, .25, "Mostly waiting")):
+        out += f'<rect x="{x}" y="{y + 34}" width="16" height="16" rx="4" fill="#fff" fill-opacity="{o}"/>' + text(x + 25, y + 47, say, 14)
+    return svg(y + 54, "How hard each machine worked", out)
 
 
 def cores(groups, a):
@@ -254,14 +289,14 @@ def time(groups, a):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("chart", choices=["bars", "chips", "runs", "cores", "time", "race"])
+    p.add_argument("chart", choices=["bars", "chips", "runs", "cores", "time", "race", "speed", "busy"])
     p.add_argument("results", nargs="+")
     p.add_argument("--group", action="append", metavar="NAME=WHERE[:CPU[:CORES]]")
     p.add_argument("--workload", default="linux")
     p.add_argument("--of", default="busy", choices=SAMPLE[1:])
     p.add_argument("--order", help="workloads, with commas between")
     p.add_argument("--name", action="append", default=[], metavar="WORKLOAD=NAME", help="what to call a workload or a chip")
-    p.add_argument("--base", help="what to call the first where")
+    p.add_argument("--title", help="a title for runs, race, speed and busy")
     a = p.parse_args()
     rs = [r for f in a.results for r in map(json.loads, open(f)) if r["ok"]]
     want = a.group or [f"{w}={w}" for w in dict.fromkeys(r["where"] for r in rs)]
@@ -277,7 +312,7 @@ def main():
         if fits is not None:
             fits.append(r)
     groups = [g for g in groups if g[2]]
-    print({"bars": bars, "chips": chips, "runs": runs, "cores": cores, "time": time, "race": race}[a.chart](groups, a))
+    print({"bars": bars, "chips": chips, "runs": runs, "cores": cores, "time": time, "race": race, "speed": speed, "busy": busy}[a.chart](groups, a))
 
 
 if __name__ == "__main__":
