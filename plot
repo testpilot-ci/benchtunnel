@@ -20,10 +20,14 @@ import json
 import statistics
 from html import escape as esc
 
-COLORS = ["#4a83d4", "#b04fb0", "#df7d52", "#f1e7d4"]
+COLORS = ["#8e8e93", "#b04fb0", "#df7d52", "#f1e7d4"]
 SAMPLE = ["second", "busy", "waiting", "stolen", "memory_gb", "read_mb", "written_mb", "disk_wait"]
 UNIT = {"busy": "% busy", "waiting": "% waiting", "stolen": "% stolen", "memory_gb": "GB of memory", "read_mb": "MB read a second", "written_mb": "MB written a second"}
 W = 640
+# The first group is grey glass and the last is a sunrise. Both have light along the top.
+GLASS = ('<defs><linearGradient id="sunrise">' + "".join(f'<stop offset="{at}" stop-color="{c}"/>' for at, c in ((0, "#1a1445"), (.28, "#5b2aa0"), (.56, "#c23f86"), (.78, "#f08a5d"), (.93, "#ffd9a0"), (1, "#fff8ea")))
+         + '</linearGradient><linearGradient id="glass" x2="0" y2="1"><stop stop-color="#fff" stop-opacity=".34"/><stop offset=".42" stop-color="#fff" stop-opacity="0"/><stop offset=".42" stop-opacity="0"/><stop offset="1" stop-opacity=".2"/></linearGradient></defs>')
+FILLS = {"#8e8e93": "#77777a", "#df7d52": "url(#sunrise)"}
 
 
 def text(x, y, s, size=14, fill="#b5b5b5", at="start", more=""):
@@ -76,17 +80,17 @@ def spread(labels, gap=17):
 
 
 def bar(y, name, color, seconds, top):
-    left, right = 190 if len(name) > 10 else 92, 110
-    x = left + (W - left - right) * seconds / top
-    return (text(0, y + 18, name, 15)
-            + f'<path d="M{left} {y}H{x - 4:.1f}q4 0 4 4v18q0 4 -4 4H{left}Z" fill="{color}"/>'
-            + text(x + 12, y + 18, took(seconds), 15, "#fff", more='font-weight="600"'))
+    left, right = 180 if len(name) > 10 else 92, 84
+    box = lambda wide, fill: f'<rect x="{left}" y="{y}" width="{wide:.1f}" height="30" rx="6" fill="{fill}"/>'
+    wide = (W - left - right) * seconds / top
+    return (text(0, y + 20, name, 15) + box(W - left - right, "#111") + box(wide, FILLS.get(color, color)) + box(wide, "url(#glass)")
+            + text(W - right + 14, y + 20, took(seconds), 16, "#fff", more='font-weight="600"'))
 
 
 def bars(groups, a):
     """The middle run of each workload. A badge says how much faster the last group is than the first."""
     names = dict(n.split("=", 1) for n in a.name)
-    out, y = "", 22
+    out, y = GLASS, 22
     for w in a.order.split(",") if a.order else list(dict.fromkeys(r["workload"] for _, _, rs in groups for r in rs)):
         have = [(n, c, statistics.median(t)) for n, c, rs in groups if (t := [r["seconds"] for r in rs if r["workload"] == w])]
         out += text(0, y, names.get(w, w), 18, "#f5f5f5", more='font-weight="600"')
@@ -98,9 +102,9 @@ def bars(groups, a):
         y += 16
         for n, c, t in have:
             out += bar(y, n, c, t, max(h[2] for h in have))
-            y += 33
-        y += 40
-    return svg(y - 46, "How long each took", out)
+            y += 40
+        y += 44
+    return svg(y - 54, "How long each took", out)
 
 
 def chips(groups, a):
@@ -112,11 +116,11 @@ def chips(groups, a):
             by.setdefault(next((v for k, v in names.items() if k in r["cpu"]), r["cpu"]), []).append(r["seconds"])
     rows = sorted((statistics.median(t), n, groups[0][1]) for n, t in by.items())
     rows = [(statistics.median(r["seconds"] for r in rs if r["workload"] == a.workload), n, c) for n, c, rs in groups[1:]] + rows
-    out, y = "", 4
+    out, y = GLASS, 4
     for t, n, c in rows:
         out += bar(y, n.ljust(11), c, t, max(r[0] for r in rows))
-        y += 37
-    return svg(y, f"{a.workload}, on each chip", out)
+        y += 40
+    return svg(y - 6, f"{a.workload}, on each chip", out)
 
 
 def race(groups, a):
