@@ -2,6 +2,7 @@
 """Draws results as SVG.
 
     ./plot bars results.jsonl > bars.svg
+    ./plot chips results.jsonl --workload linux > chips.svg
     ./plot runs results.jsonl > runs.svg
     ./plot cores results.jsonl --workload linux > cores.svg
     ./plot time results.jsonl --workload disk --of written_mb > time.svg
@@ -9,7 +10,7 @@
 
     --group "Amazon=github:6975P:4"
 
-bars shows the middle run, runs every run, cores how the time falls with more cores, and time what
+bars shows the middle run, chips the middle run on each chip, runs every run, cores how the time falls with more cores, and time what
 the machine did each second. race adds that up until the work is done. A group is a name, then the where, a part of the
 cpu and the cores that runs must have. The last two are optional, and the last
 group that fits a run takes it. Without groups there is one for each where.
@@ -74,30 +75,48 @@ def spread(labels, gap=17):
     return labels
 
 
+def bar(y, name, color, seconds, top):
+    left, right = 190 if len(name) > 10 else 92, 110
+    x = left + (W - left - right) * seconds / top
+    return (text(0, y + 18, name, 15)
+            + f'<path d="M{left} {y}H{x - 4:.1f}q4 0 4 4v18q0 4 -4 4H{left}Z" fill="{color}"/>'
+            + text(x + 12, y + 18, took(seconds), 15, "#fff", more='font-weight="600"'))
+
+
 def bars(groups, a):
-    left, right = 150, 150
+    """The middle run of each workload. A badge says how much faster the last group is than the first."""
     names = dict(n.split("=", 1) for n in a.name)
-    order = a.order.split(",") if a.order else list(dict.fromkeys(r["workload"] for _, _, rs in groups for r in rs))
-    out, y = "", 16
-    for w in order:
-        have = [(n, c, sorted(r["seconds"] for r in rs if r["workload"] == w)) for n, c, rs in groups]
-        have = [h for h in have if h[2]]
-        top, base = max(h[2][-1] for h in have), statistics.median(have[0][2])
+    out, y = "", 22
+    for w in a.order.split(",") if a.order else list(dict.fromkeys(r["workload"] for _, _, rs in groups for r in rs)):
+        have = [(n, c, statistics.median(t)) for n, c, rs in groups if (t := [r["seconds"] for r in rs if r["workload"] == w])]
         out += text(0, y, names.get(w, w), 18, "#f5f5f5", more='font-weight="600"')
+        if len(have) > 1:
+            x = have[0][2] / have[-1][2]
+            say = f"{x:.0f}x faster" if x >= 9.5 else f"{x:.1f}x faster"
+            wide = 22 + 8 * len(say)
+            out += f'<rect x="{W - wide}" y="{y - 19}" width="{wide}" height="27" rx="13.5" fill="#262626"/>' + text(W - wide / 2, y, say, 15, "#fff", "middle")
         y += 16
-        for i, (name, color, mine) in enumerate(have):
-            mid = statistics.median(mine)
-            x = left + (W - left - right) * mid / top
-            end = left + (W - left - right) * mine[-1] / top
-            out += text(0, y + 18, name, 14)
-            out += f'<path d="M{left} {y + 2}H{max(x - 4, left):.1f}q4 0 4 4v14q0 4 -4 4H{left}Z" fill="{color}"/>'
-            out += "".join(f'<circle cx="{left + (W - left - right) * s / top:.1f}" cy="{y + 13}" r="2.6" fill="#fff" stroke="#000" stroke-width="1"><title>{esc(name)}, {took(s)}</title></circle>' for s in mine)
-            much = base / mid
-            say = "" if not i else f", {much:.1f}x faster" if much >= 1.05 else f", {1 / much:.1f}x slower" if much <= .95 else ", the same"
-            out += text(max(x, end) + 12, y + 18, took(mid) + say, 15, "#fff", more='font-weight="600"')
-            y += 30
-        y += 34
-    return svg(y - 30, "How long each took", out)
+        for n, c, t in have:
+            out += bar(y, n, c, t, max(h[2] for h in have))
+            y += 33
+        y += 40
+    return svg(y - 46, "How long each took", out)
+
+
+def chips(groups, a):
+    """The middle run of one workload on each chip, for the first group, and then the other groups."""
+    names = dict(n.split("=", 1) for n in a.name)
+    by = {}
+    for r in groups[0][2]:
+        if r["workload"] == a.workload:
+            by.setdefault(next((v for k, v in names.items() if k in r["cpu"]), r["cpu"]), []).append(r["seconds"])
+    rows = sorted((statistics.median(t), n, groups[0][1]) for n, t in by.items())
+    rows = [(statistics.median(r["seconds"] for r in rs if r["workload"] == a.workload), n, c) for n, c, rs in groups[1:]] + rows
+    out, y = "", 4
+    for t, n, c in rows:
+        out += bar(y, n.ljust(11), c, t, max(r[0] for r in rows))
+        y += 37
+    return svg(y, f"{a.workload}, on each chip", out)
 
 
 def race(groups, a):
@@ -184,7 +203,7 @@ def cores(groups, a):
         mid = [(sx(c), sy(statistics.median(by[c]))) for c in sorted(by)]
         if mid:
             out += f'<path d="M{" L".join(f"{x:.1f} {y:.1f}" for x, y in mid)}" stroke="{color}" stroke-width="2"/>'
-            out += "".join(dot(sx(c), sy(m), color, f"{name}, {c} cores, {took(m * 60)}", 4) for c in by for m in by[c])
+            out += "".join(dot(sx(c), sy(m := statistics.median(by[c])), color, f"{name}, {c} cores, {took(m * 60)}", 5) for c in by)
             ends.append([mid[-1][1], mid[-1][0], name, color])
             name_time[name] = took(60 * statistics.median(by[max(by)]))
     for y, x, name, color in spread(ends):
@@ -229,18 +248,18 @@ def time(groups, a):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("chart", choices=["bars", "runs", "cores", "time", "race"])
+    p.add_argument("chart", choices=["bars", "chips", "runs", "cores", "time", "race"])
     p.add_argument("results", nargs="+")
     p.add_argument("--group", action="append", metavar="NAME=WHERE[:CPU[:CORES]]")
     p.add_argument("--workload", default="linux")
     p.add_argument("--of", default="busy", choices=SAMPLE[1:])
     p.add_argument("--order", help="workloads, with commas between")
-    p.add_argument("--name", action="append", default=[], metavar="WORKLOAD=NAME")
+    p.add_argument("--name", action="append", default=[], metavar="WORKLOAD=NAME", help="what to call a workload or a chip")
     p.add_argument("--base", help="what to call the first where")
     a = p.parse_args()
     rs = [r for f in a.results for r in map(json.loads, open(f)) if r["ok"]]
     want = a.group or [f"{w}={w}" for w in dict.fromkeys(r["where"] for r in rs)]
-    groups = [(g.partition("=")[0], c, []) for g, c in zip(want, COLORS)]
+    groups = [(g.partition("=")[0], c, []) for g, c in zip(want, COLORS if len(want) > 2 else COLORS[::2])]
     if len(want) > len(COLORS):
         p.error(f"a chart can show {len(COLORS)} groups")
     for r in rs:
@@ -252,7 +271,7 @@ def main():
         if fits is not None:
             fits.append(r)
     groups = [g for g in groups if g[2]]
-    print({"bars": bars, "runs": runs, "cores": cores, "time": time, "race": race}[a.chart](groups, a))
+    print({"bars": bars, "chips": chips, "runs": runs, "cores": cores, "time": time, "race": race}[a.chart](groups, a))
 
 
 if __name__ == "__main__":
