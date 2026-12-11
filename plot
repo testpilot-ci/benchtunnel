@@ -7,17 +7,20 @@
     ./plot cores results.jsonl --workload linux > cores.svg
     ./plot time results.jsonl --workload disk --of written_mb > time.svg
     ./plot race results.jsonl --workload disk --of written_mb > race.svg
+    ./plot report results.jsonl > report.html
 
     --group "Amazon=github:6975P:4"
 
 bars shows the middle run, chips the middle run on each chip, runs a dot for every run, cores how the time falls with more cores, and time
 what the machine did each second. race adds that up until the work is done,
-speed gives what it did in a second, and busy how hard it worked. A group is a name, then the where, a part of the
+speed gives what it did in a second, and busy how hard it worked. report is
+a page with all of these. A group is a name, then the where, a part of the
 cpu and the cores that runs must have. The last two are optional, and the last
 group that fits a run takes it. Without groups there is one for each where.
 """
 import argparse
 import json
+import math
 import statistics
 from html import escape as esc
 
@@ -86,8 +89,13 @@ def head(a):
     return text(0, 22, a.title, 18, "#f5f5f5", more='font-weight="600"') if a.title else ""
 
 
-def bar(y, name, color, seconds, top, say=None):
-    left, right = 180 if len(name) > 10 else 92, 84
+def edge(names):
+    """Where bars start, after their names."""
+    return 180 if max(map(len, names)) > 10 else 92
+
+
+def bar(y, left, name, color, seconds, top, say=None):
+    right = 84
     box = lambda wide, fill: f'<rect x="{left}" y="{y}" width="{wide:.1f}" height="30" rx="6" fill="{fill}"/>'
     wide = (W - left - right) * seconds / top
     return (text(0, y + 20, name, 15) + box(W - left - right, "#111") + box(wide, FILLS.get(color, color)) + box(wide, "url(#glass)")
@@ -95,20 +103,20 @@ def bar(y, name, color, seconds, top, say=None):
 
 
 def bars(groups, a):
-    """The middle run of each workload. A badge says how much faster the last group is than the first."""
+    """The middle run of each workload. Of two groups, a badge says how much faster the second is."""
     names = dict(n.split("=", 1) for n in a.name)
     out, y = GLASS, 22
     for w in a.order.split(",") if a.order else list(dict.fromkeys(r["workload"] for _, _, rs in groups for r in rs)):
         have = [(n, c, statistics.median(t)) for n, c, rs in groups if (t := [r["seconds"] for r in rs if r["workload"] == w])]
         out += text(0, y, names.get(w, w), 18, "#f5f5f5", more='font-weight="600"')
-        if len(have) > 1:
-            x = have[0][2] / have[-1][2]
+        x = have[0][2] / have[-1][2]
+        if len(have) == 2 and x > 1.05:
             say = f"{x:.0f}x faster" if x >= 9.5 else f"{x:.1f}x faster"
             wide = 22 + 8 * len(say)
             out += f'<rect x="{W - wide}" y="{y - 19}" width="{wide}" height="27" rx="13.5" fill="#262626"/>' + text(W - wide / 2, y, say, 15, "#fff", "middle")
         y += 16
         for n, c, t in have:
-            out += bar(y, n, c, t, max(h[2] for h in have))
+            out += bar(y, edge(h[0] for h in have), n, c, t, max(h[2] for h in have))
             y += 40
         y += 44
     return svg(y - 54, "How long each took", out)
@@ -125,7 +133,7 @@ def chips(groups, a):
     rows = [(statistics.median(r["seconds"] for r in rs if r["workload"] == a.workload), n, c) for n, c, rs in groups[1:]] + rows
     out, y = GLASS, 4
     for t, n, c in rows:
-        out += bar(y, n.ljust(11), c, t, max(r[0] for r in rows))
+        out += bar(y, 180, n, c, t, max(r[0] for r in rows))
         y += 40
     return svg(y - 6, f"{a.workload}, on each chip", out)
 
@@ -164,10 +172,10 @@ def race(groups, a):
 def runs(groups, a):
     """A dot for every run. Further left is faster."""
     names = dict(n.split("=", 1) for n in a.name)
-    out, y, left, right = head(a), 22 + 40 * bool(a.title), 92, 138
+    out, y, left, right = head(a), 22 + 40 * bool(a.title), edge(g[0] for g in groups), 156
     for w in a.order.split(",") if a.order else list(dict.fromkeys(r["workload"] for _, _, rs in groups for r in rs)):
-        have = [(n, c, sorted(r["seconds"] for r in rs if r["workload"] == w)) for n, c, rs in groups]
-        sx = lambda s: left + 12 + (W - left - right - 24) * s / max(t[-1] for _, _, t in have if t)
+        have = [(n, c, t) for n, c, rs in groups if (t := sorted(r["seconds"] for r in rs if r["workload"] == w))]
+        sx = lambda s: left + 12 + (W - left - right - 24) * s / max(t[-1] for _, _, t in have)
         out += text(0, y, names.get(w, w), 18, "#f5f5f5", more='font-weight="600"')
         y += 16
         for n, c, t in have:
@@ -181,29 +189,35 @@ def runs(groups, a):
     return svg(y - 8, "Every run", out + text(left, y - 18, "← Faster", 14) + text(W - right, y - 18, "Slower →", 14, at="end"))
 
 
+def middle(groups, workload):
+    """The middle run of each group, of those that were watched."""
+    have = []
+    for n, c, rs in groups:
+        rs = sorted((r for r in rs if r["workload"] == workload and r["samples"]), key=lambda r: r["seconds"])
+        if rs:
+            have.append((n, c, rs[(len(rs) - 1) // 2]))
+    return have
+
+
 def speed(groups, a):
     """How much the middle run wrote each second, or read."""
     out, y, have = GLASS + head(a), 4 + 44 * bool(a.title), []
-    for n, c, rs in groups:
-        rs = sorted((r for r in rs if r["workload"] == a.workload and r["samples"]), key=lambda r: r["seconds"])
-        r = rs[(len(rs) - 1) // 2]
+    for n, c, r in middle(groups, a.workload):
         have.append((sum(s[SAMPLE.index(a.of)] for s in r["samples"]) / r["seconds"], n, c))
     for v, n, c in have:
-        out += bar(y, n.ljust(11), c, v, max(have)[0], f"{v:.0f} MB")
+        out += bar(y, edge(h[1] for h in have), n, c, v, max(have)[0], f"{v:.0f} MB")
         y += 40
     return svg(y - 6, UNIT[a.of], out)
 
 
 def busy(groups, a):
     """How hard the middle run worked, from start to finish. Bright is working and dark is waiting."""
-    out, y, left, right, have = head(a), 4 + 44 * bool(a.title), 92, 84, []
-    for n, c, rs in groups:
-        rs = sorted((r for r in rs if r["workload"] == a.workload and r["samples"]), key=lambda r: r["seconds"])
-        have.append((n, c, rs[(len(rs) - 1) // 2]))
+    have = middle(groups, a.workload)
+    out, y, left, right = head(a), 4 + 44 * bool(a.title), edge(h[0] for h in have), 84
     long = max(r["seconds"] for _, _, r in have)
     sx = lambda t: left + (W - left - right) * t / long
     for i, (n, c, r) in enumerate(have):
-        out += text(0, y + 27, n, 15) + f'<clipPath id="strip{i}"><rect x="{left}" y="{y}" width="{sx(r["seconds"]) - left:.1f}" height="44" rx="6"/></clipPath><g clip-path="url(#strip{i})">'
+        out += text(0, y + 27, n, 15) + f'<clipPath id="{a.workload}{i}"><rect x="{left}" y="{y}" width="{sx(r["seconds"]) - left:.1f}" height="44" rx="6"/></clipPath><g clip-path="url(#{a.workload}{i})">'
         step = long / 100
         hard = []
         for k in range(int(r["seconds"] / step) + 1):
@@ -231,7 +245,7 @@ def cores(groups, a):
     most = max(r["cores"] for _, _, rs in have for r in rs)
     sx = lambda c: left + (W - left - right) * (c - 1) / max(most - 1, 1)
     sy = lambda m: up + (h - up) * (1 - m / (top * 1.05))
-    out, ends, name_time = text(0, 12, "Minutes to build", 13), [], {}
+    out, ends, name_time = text(0, 12, f"{a.title}, in minutes" if a.title else "Minutes to build", 13), [], {}
     for v in steps(top):
         out += line(left, sy(v), W - right, sy(v)) + text(left - 10, sy(v) + 4, f"{v:g}", 13, at="end")
     for c in range(1, most + 1):
@@ -287,18 +301,78 @@ def time(groups, a):
     return svg(h + 50, f"{a.workload}, second by second", out)
 
 
+NAMES = {"linux": "Building the Linux kernel", "postgres": "Building and testing Postgres", "go": "Building Go", "disk": "Writing a gigabyte to the disk"}
+STYLE = """body{max-width:760px;margin:auto;padding:64px 24px;background:#000;color:#cfcfcf;font:17px/1.6 Geist,system-ui,sans-serif}
+h1,h2{color:#fff;letter-spacing:-.03em;line-height:1.15}h1{font-size:44px;margin:0}h2{font-size:26px;margin:56px 0 20px}a{color:#fff}
+figure{margin:0 0 20px;padding:22px 24px;border:1px solid #333;border-radius:14px}svg{display:block;width:100%}
+div{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:15px}th{font-weight:500;color:#999;text-align:start}td,th{padding:9px 16px 9px 0;border-bottom:1px solid #262626;white-space:nowrap}"""
+
+
+def report(rs):
+    """A page with a chart of everything, and a table of the times."""
+    order = list(dict.fromkeys(r["workload"] for r in rs))
+    wheres = list(dict.fromkeys(r["where"] for r in rs))
+    if len(wheres) > len(COLORS):
+        raise SystemExit(f"a report can show {len(COLORS)} machines")
+    # GitHub goes first and is green. The fastest goes last and is the sunrise.
+    middles = lambda w: [statistics.median(r["seconds"] for r in rs if r["where"] == w and r["workload"] == x) for x in order if any(r["where"] == w and r["workload"] == x for r in rs)]
+    wheres.sort(key=lambda w: (w != "github", -statistics.mean(map(math.log, middles(w)))))
+    colors = iter(["#b04fb0", "#95b7de", "#f1e7d4", "#df7d52"][-len([w for w in wheres if w != "github"]):])
+    every = [("GitHub" if w == "github" else w if len(w) <= 20 else w[:19] + "…", COLORS[0] if w == "github" else next(colors), [r for r in rs if r["where"] == w]) for w in wheres]
+    # Each machine is shown at its best, which is with the most cores.
+    best = [(n, c, [r for r in mine if r["cores"] == max(x["cores"] for x in mine if x["workload"] == r["workload"])]) for n, c, mine in every]
+    ask = lambda **more: argparse.Namespace(**{"title": None, "name": [f"{k}={v}" for k, v in NAMES.items()], "order": ",".join(order), "of": "written_mb"} | more)
+    # Workloads other than disk are builds.
+    called = lambda w: NAMES.get(w, w)
+    out = section("How long each took", bars(best, ask()), "The middle run of each. Shorter is better.") + section("Every run", runs(best, ask()), "Each dot is one run.")
+    if grow := [w for w in order if len({r["cores"] for r in rs if r["workload"] == w}) > 1 and w != "disk"]:
+        out += section("More cores", *(cores([g for g in every if any(r["workload"] == w for r in g[2])], ask(workload=w, title=called(w))) for w in grow))
+    if worked := [w for w in order if w != "disk" and middle(best, w)]:
+        out += section("How hard each machine worked", *(busy(best, ask(workload=w, title=called(w))) for w in worked))
+    if middle(best, "disk"):
+        out += section("The disk", race(best, ask(workload="disk")), speed(best, ask(workload="disk", title="How much each writes in a second")))
+    rows = ""
+    for w in order:
+        for n, _, mine in every:
+            for c in sorted({r["cores"] for r in mine if r["workload"] == w}):
+                t = sorted(r["seconds"] for r in mine if r["workload"] == w and r["cores"] == c)
+                rows += f"<tr><td>{esc(called(w))}<td>{esc(n)}<td>{c}<td>{len(t)}<td>{took(t[0])}<td>{took(statistics.median(t))}<td>{took(t[-1])}"
+    chips = "".join(f"<tr><td>{esc(n)}<td>{esc(', '.join(sorted({r['cpu'] for r in mine})))}" for n, _, mine in every)
+    out += section("The numbers", f"<table><tr><th>Test<th>Machine<th>Cores<th>Runs<th>Fastest<th>Middle<th>Slowest{rows}</table>", boxed=False)
+    out += section("The machines", f"<table><tr><th>Machine<th>Chip{chips}</table>", boxed=False)
+    day = min(r["start"] for r in rs)[:10]
+    return f'''<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Benchmark report</title>
+<style>{STYLE}</style>
+<h1>Benchmark report</h1>
+<p>{len(rs)} run{"s" * (len(rs) != 1)}, from {day}. Made with <a href="https://github.com/testpilot-ci/benchtunnel">benchtunnel</a>.</p>
+{out}</html>'''
+
+
+def section(name, *parts, boxed=True):
+    say = "".join(f"<p>{p}</p>" for p in parts if not p.startswith("<"))
+    return f"<h2>{name}</h2>{say}" + "".join(f"<figure>{p}</figure>" if boxed else f"<div>{p}</div>" for p in parts if p.startswith("<")) + "\n"
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("chart", choices=["bars", "chips", "runs", "cores", "time", "race", "speed", "busy"])
+    p.add_argument("chart", choices=["bars", "chips", "runs", "cores", "time", "race", "speed", "busy", "report"])
     p.add_argument("results", nargs="+")
     p.add_argument("--group", action="append", metavar="NAME=WHERE[:CPU[:CORES]]")
     p.add_argument("--workload", default="linux")
     p.add_argument("--of", default="busy", choices=SAMPLE[1:])
     p.add_argument("--order", help="workloads, with commas between")
     p.add_argument("--name", action="append", default=[], metavar="WORKLOAD=NAME", help="what to call a workload or a chip")
-    p.add_argument("--title", help="a title for runs, race, speed and busy")
+    p.add_argument("--title", help="a title for runs, cores, race, speed and busy")
     a = p.parse_args()
     rs = [r for f in a.results for r in map(json.loads, open(f)) if r["ok"]]
+    if not rs:
+        p.error("there are no results")
+    if a.chart == "report":
+        return print(report(rs))
     want = a.group or [f"{w}={w}" for w in dict.fromkeys(r["where"] for r in rs)]
     groups = [(g.partition("=")[0], c, []) for g, c in zip(want, COLORS if len(want) > 2 else COLORS[::2])]
     if len(want) > len(COLORS):

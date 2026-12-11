@@ -6,7 +6,7 @@ Times real builds, so you can see how fast a CI runner or any other Linux machin
 git clone https://github.com/testpilot-ci/benchtunnel
 cd benchtunnel
 ./benchtunnel run linux --runs 5
-./benchtunnel table results.jsonl
+./benchtunnel report results.jsonl > report.html
 ```
 
 On Ubuntu and Debian, it installs what a test needs with sudo.
@@ -40,6 +40,16 @@ jobs:
 ```
 
 Change `runs-on` to test a runner of your own.
+
+## Report
+
+`./benchtunnel report results.jsonl > report.html` makes a page with charts and every time, to keep or share. `./benchtunnel table` prints the times instead.
+
+To compare machines, run the tests on each and give it all of their results.
+
+```sh
+./benchtunnel report mine.jsonl github.jsonl > report.html
+```
 
 ## Pictures
 

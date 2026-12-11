@@ -4,6 +4,7 @@
     ./benchtunnel run linux --where github --price 0.012
     ./benchtunnel run linux --cores 1,2,4,8 --runs 3
     ./benchtunnel table results.jsonl
+    ./benchtunnel report results.jsonl > report.html
     ./benchtunnel csv results.jsonl > samples.csv
 
 A workload is any program in workloads. It is run with the words setup, get
@@ -162,6 +163,11 @@ def export(a):
             out.writerow([when, r["workload"], r["where"], r["cores"], r["run"], *s])
 
 
+def report(a):
+    """A page with a chart of everything."""
+    sys.exit(subprocess.run([here / "plot", "report", *a.files]).returncode)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(required=True)
@@ -174,7 +180,7 @@ def main():
     c.add_argument("--price", type=float, help="dollars a minute")
     c.add_argument("--out", default="results.jsonl")
     c.set_defaults(do=run)
-    for name, do, text in (("table", table, "sum up the results"), ("csv", export, "list every sample")):
+    for name, do, text in (("table", table, "sum up the results"), ("report", report, "make a page with charts"), ("csv", export, "list every sample")):
         c = sub.add_parser(name, help=text)
         c.add_argument("files", nargs="+")
         c.set_defaults(do=do)
