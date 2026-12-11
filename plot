@@ -20,14 +20,16 @@ import json
 import statistics
 from html import escape as esc
 
-COLORS = ["#8e8e93", "#b04fb0", "#df7d52", "#f1e7d4"]
+COLORS = ["#0fbf3e", "#b04fb0", "#df7d52", "#f1e7d4"]
 SAMPLE = ["second", "busy", "waiting", "stolen", "memory_gb", "read_mb", "written_mb", "disk_wait"]
 UNIT = {"busy": "% busy", "waiting": "% waiting", "stolen": "% stolen", "memory_gb": "GB of memory", "read_mb": "MB read a second", "written_mb": "MB written a second"}
 W = 640
-# The first group is grey glass and the last is a sunrise. Both have light along the top.
-GLASS = ('<defs><linearGradient id="sunrise">' + "".join(f'<stop offset="{at}" stop-color="{c}"/>' for at, c in ((0, "#1a1445"), (.28, "#5b2aa0"), (.56, "#c23f86"), (.78, "#f08a5d"), (.93, "#ffd9a0"), (1, "#fff8ea")))
-         + '</linearGradient><linearGradient id="glass" x2="0" y2="1"><stop stop-color="#fff" stop-opacity=".34"/><stop offset=".42" stop-color="#fff" stop-opacity="0"/><stop offset=".42" stop-opacity="0"/><stop offset="1" stop-opacity=".2"/></linearGradient></defs>')
-FILLS = {"#8e8e93": "#77777a", "#df7d52": "url(#sunrise)"}
+# The first group is GitHub's green and the last is a sunrise. Both have light along the top.
+blend = lambda name, *stops: f'<linearGradient id="{name}">' + "".join(f'<stop offset="{at}" stop-color="{c}"/>' for at, c in stops) + "</linearGradient>"
+GLASS = ("<defs>" + blend("green", (0, "#0a241b"), (.45, "#08872b"), (.8, "#0fbf3e"), (1, "#5fed83"))
+         + blend("sunrise", (0, "#1a1445"), (.28, "#5b2aa0"), (.56, "#c23f86"), (.78, "#f08a5d"), (.93, "#ffd9a0"), (1, "#fff8ea"))
+         + '<linearGradient id="glass" x2="0" y2="1"><stop stop-color="#fff" stop-opacity=".34"/><stop offset=".42" stop-color="#fff" stop-opacity="0"/><stop offset=".42" stop-opacity="0"/><stop offset="1" stop-opacity=".2"/></linearGradient></defs>')
+FILLS = {"#0fbf3e": "url(#green)", "#df7d52": "url(#sunrise)"}
 
 
 def text(x, y, s, size=14, fill="#b5b5b5", at="start", more=""):
